@@ -1,0 +1,6 @@
+{
+  "name": "Vánoční Praha: Grébovka & Vršovice",
+  "description": "3D vánoční hra v Three.js zasazená do zasněžené Prahy 2 a Vršovic kolem Grébovky s daty z OpenStreetMap, sněžením a třemi vánočními úkoly.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

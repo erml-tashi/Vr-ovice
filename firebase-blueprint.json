@@ -1,0 +1,51 @@
+{
+  "entities": {
+    "LeaderboardScore": {
+      "title": "LeaderboardScore",
+      "description": "A verified Christmas game completion score displayed in the shared Vánoční Sámovka leaderboard.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Player chosen display nickname.",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "characterId": {
+          "type": "string",
+          "description": "ID of the chosen playable character.",
+          "enum": ["jirka", "henrieta", "audrey", "kuba", "bara", "tashi", "kristi"]
+        },
+        "timeSeconds": {
+          "type": "number",
+          "description": "Total completion time in seconds (strictly positive integer <= 86400)."
+        },
+        "authorUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the authenticated player who submitted the score.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Explicit public visibility flag for the shared game leaderboard (always true)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the score was recorded (enforced via request.time)."
+        }
+      },
+      "required": ["name", "characterId", "timeSeconds", "authorUid", "isPublic", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/leaderboard/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/LeaderboardScore"
+      },
+      "description": "Publicly readable (non-PII) shared leaderboard of Vánoční Sámovka runs; verified Google sign-in required to submit immutable scores."
+    }
+  }
+}

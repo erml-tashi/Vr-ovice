@@ -1,0 +1,75 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidCharacterId(cid) {
+      return cid in ['jirka', 'henrieta', 'audrey', 'kuba', 'bara', 'tashi', 'kristi'];
+    }
+
+    function isValidLeaderboardScore(data) {
+      return data.keys().hasAll(['name', 'characterId', 'timeSeconds', 'authorUid', 'isPublic', 'createdAt'])
+        && data.keys().hasOnly(['name', 'characterId', 'timeSeconds', 'authorUid', 'isPublic', 'createdAt'])
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 24
+        && data.characterId is string
+        && isValidCharacterId(data.characterId)
+        && data.timeSeconds is number
+        && data.timeSeconds >= 1
+        && data.timeSeconds <= 86400
+        && data.authorUid is string
+        && data.authorUid.size() >= 1
+        && data.authorUid.size() <= 128
+        && data.authorUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.authorUid == request.auth.uid
+        && data.isPublic is bool
+        && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    // Shared non-PII leaderboard collection
+    match /leaderboard/{entryId} {
+      // Single public leaderboard entry (non-PII)
+      allow get: if isValidId(entryId) && existing().isPublic == true;
+
+      // Bounded public leaderboard listing (enforces isPublic filter & cap)
+      allow list: if existing().isPublic == true
+        && request.query.limit != null
+        && request.query.limit <= 100;
+
+      // Only verified Google-signed-in players may submit a new immutable score
+      allow create: if isVerifiedUser()
+        && isValidId(entryId)
+        && isValidLeaderboardScore(incoming());
+
+      // Scores are immutable once submitted (prevents tampering or deletion)
+      allow update, delete: if false;
+    }
+  }
+}
