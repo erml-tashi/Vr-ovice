@@ -126,6 +126,8 @@ import {
   saveLeaderboardEntry,
   sortAndRankLeaderboard,
 } from './leaderboard';
+import { resolveAssetUrl } from '../utils/assetUrl';
+import { resolveEndgameView, shouldUseCutsceneWebGL } from '../utils/endgame';
 
 test('geo projection round-trips center and corners inside map bounds', () => {
   const center = latLonToWorld(MAP_BOUNDS.latCenter, MAP_BOUNDS.lonCenter);
@@ -1681,6 +1683,24 @@ test('U Vršovického nádraží facades are registered without collisions and p
   assert.equal(SAMOVA_FACADE_SPECS['osm-b-49731007'].isPharmacy, true);
 });
 
+test('End-game overlay always stays visible above canvas and asset URLs stay relative for base "./"', () => {
+  // Relative URL normalization compatible with Vite base: './'
+  assert.equal(resolveAssetUrl('/assets/dinner.mp3', './'), './assets/dinner.mp3');
+  assert.equal(resolveAssetUrl('./sounds/fanfare.ogg', './'), './sounds/fanfare.ogg');
+  assert.equal(resolveAssetUrl('assets/pic.png', './'), './assets/pic.png');
+  assert.equal(resolveAssetUrl('sounds/win.mp3', '/nested/app'), '/nested/app/sounds/win.mp3');
+  assert.equal(resolveAssetUrl('https://cdn.example.com/a.mp3', './'), 'https://cdn.example.com/a.mp3');
+  assert.equal(resolveAssetUrl('', './'), '');
 
+  // Gameover can never resolve to 'none' regardless of cutscene flags
+  assert.equal(resolveEndgameView({ phase: 'playing', showDinnerCutscene: true, cutsceneFailed: false }), 'none');
+  assert.equal(resolveEndgameView({ phase: 'gameover', showDinnerCutscene: true, cutsceneFailed: false }), 'cutscene');
+  assert.equal(resolveEndgameView({ phase: 'gameover', showDinnerCutscene: true, cutsceneFailed: true }), 'results');
+  assert.equal(resolveEndgameView({ phase: 'gameover', showDinnerCutscene: false, cutsceneFailed: false }), 'results');
+  assert.equal(resolveEndgameView({ phase: 'gameover', showDinnerCutscene: false, cutsceneFailed: true }), 'results');
 
-
+  // Avoid opening a second WebGL context on mobile or Safe Mode
+  assert.equal(shouldUseCutsceneWebGL({ isMobile: true, lowMemoryMode: false }), false);
+  assert.equal(shouldUseCutsceneWebGL({ isMobile: false, lowMemoryMode: true }), false);
+  assert.equal(shouldUseCutsceneWebGL({ isMobile: false, lowMemoryMode: false }), true);
+});

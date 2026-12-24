@@ -7,6 +7,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, signInWithPopup, type User } from 'firebase/auth';
 import { CharacterPortrait } from './components/CharacterPortrait';
 import { DinnerCutscene } from './components/DinnerCutscene';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { FullMapModal } from './components/FullMapModal';
 import { Minimap } from './components/Minimap';
 import { TouchJoystick } from './components/TouchJoystick';
@@ -35,6 +36,7 @@ import {
 } from './game/leaderboardFirestore';
 import { DETAILED_QUEST_DESCRIPTIONS, formatClock } from './game/quests';
 import type { HudSnapshot, MinimapData } from './game/types';
+import { resolveEndgameView } from './utils/endgame';
 import { downloadResultScreenshot } from './utils/screenshotCard';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -94,6 +96,7 @@ export default function App() {
   const [minimapData, setMinimapData] = useState<MinimapData | null>(null);
   const [showDinnerCutscene, setShowDinnerCutscene] = useState(false);
   const [cutsceneDone, setCutsceneDone] = useState(false);
+  const [cutsceneFailed, setCutsceneFailed] = useState(false);
   const [leaderboard, setLeaderboard] = useState<RankedLeaderboardEntry[]>(() => loadLeaderboard());
   const [leaderboardSource, setLeaderboardSource] = useState<'loading' | 'cloud' | 'local'>('loading');
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -227,20 +230,45 @@ export default function App() {
   useEffect(() => {
     const prev = prevPhaseRef.current;
     prevPhaseRef.current = hud.phase;
-    if (prev !== 'gameover' && hud.phase === 'gameover') {
-      setShowDinnerCutscene(true);
-      setCutsceneDone(false);
-      setPlayerNameInput('');
-      setSavedEntryId(null);
-      setSavedRank(null);
-      setSaveBusy(false);
-      setSaveError(null);
-      void refreshSharedLeaderboard();
-    } else if (hud.phase !== 'gameover' && (showDinnerCutscene || cutsceneDone)) {
+    try {
+      if (prev !== 'gameover' && hud.phase === 'gameover') {
+        setShowDinnerCutscene(true);
+        setCutsceneDone(false);
+        setCutsceneFailed(false);
+        setPlayerNameInput('');
+        setSavedEntryId(null);
+        setSavedRank(null);
+        setSaveBusy(false);
+        setSaveError(null);
+        void refreshSharedLeaderboard().catch(() => {
+          setLeaderboard(loadLeaderboard());
+          setLeaderboardSource('local');
+        });
+      } else if (hud.phase !== 'gameover' && (showDinnerCutscene || cutsceneDone || cutsceneFailed)) {
+        setShowDinnerCutscene(false);
+        setCutsceneDone(false);
+        setCutsceneFailed(false);
+      }
+    } catch (err) {
+      console.error('[App] Gameover transition failed:', err);
       setShowDinnerCutscene(false);
-      setCutsceneDone(false);
+      setCutsceneDone(true);
+      setCutsceneFailed(true);
     }
-  }, [hud.phase, showDinnerCutscene, cutsceneDone, refreshSharedLeaderboard]);
+  }, [hud.phase, showDinnerCutscene, cutsceneDone, cutsceneFailed, refreshSharedLeaderboard]);
+
+  const endgameView = resolveEndgameView({
+    phase: hud.phase,
+    showDinnerCutscene,
+    cutsceneFailed,
+  });
+
+  useEffect(() => {
+    engineRef.current?.setCutsceneActive(endgameView === 'cutscene');
+    return () => {
+      engineRef.current?.setCutsceneActive(false);
+    };
+  }, [endgameView]);
 
   const handleJoystick = useCallback((x: number, y: number) => {
     engineRef.current?.setJoystick(x, y);
@@ -303,12 +331,17 @@ export default function App() {
   );
 
   const handleDownloadScreenshot = useCallback(() => {
-    downloadResultScreenshot({
-      characterId: hud.selectedCharacterId,
-      timeSeconds: hud.elapsedSeconds,
-      playerName: playerNameInput.trim() || undefined,
-      rank: savedRank ?? undefined,
-    });
+    try {
+      downloadResultScreenshot({
+        characterId: hud.selectedCharacterId,
+        timeSeconds: hud.elapsedSeconds,
+        playerName: playerNameInput.trim() || undefined,
+        rank: savedRank ?? undefined,
+      });
+    } catch (err) {
+      console.error('[App] Screenshot download failed:', err);
+      setSaveError('Nepodařilo se vygenerovat obrázek s výsledkem.');
+    }
   }, [hud.elapsedSeconds, hud.selectedCharacterId, playerNameInput, savedRank]);
 
   const mapSourceLabel =
@@ -954,26 +987,55 @@ export default function App() {
         </div>
       )}
 
-      {/* 5-SECOND CHRISTMAS EVE DINNER CUTSCENE */}
-      {showDinnerCutscene && (
-        <DinnerCutscene
-          durationMs={5000}
-          onComplete={() => {
+      {/* 5-SECOND CHRISTMAS EVE DINNER CUTSCENE (isolated with ErrorBoundary & safe fallback) */}
+      {endgameView === 'cutscene' && (
+        <ErrorBoundary
+          resetKey={`cutscene-${hud.elapsedSeconds}`}
+          title="Veselé Vánoce!"
+          message="Všechny úkoly jsou splněny! Závěrečnou 3D animaci se nepodařilo spustit, můžete pokračovat do nové hry."
+          elapsedSeconds={hud.elapsedSeconds}
+          characterName={getCharacterById(hud.selectedCharacterId).name}
+          onPlayAgain={() => {
             setShowDinnerCutscene(false);
-            setCutsceneDone(true);
+            setCutsceneDone(false);
+            setCutsceneFailed(false);
+            engineRef.current?.returnToTitle();
           }}
-        />
+        >
+          <DinnerCutscene
+            durationMs={5000}
+            lowMemoryMode={diagnostics?.lowMemoryMode ?? contextLostInfo?.safeMode ?? false}
+            onError={() => setCutsceneFailed(false)}
+            onComplete={() => {
+              setShowDinnerCutscene(false);
+              setCutsceneDone(true);
+            }}
+          />
+        </ErrorBoundary>
       )}
 
-      {/* VICTORY RESULTS MODAL (shown after dinner animation) */}
-      {hud.phase === 'gameover' && !showDinnerCutscene && cutsceneDone && (() => {
+      {/* VICTORY RESULTS MODAL (always rendered above canvas at z-[70], even if 3D animation fails) */}
+      {endgameView === 'results' && (() => {
         const finalTime = hud.elapsedSeconds;
         const selectedChar = getCharacterById(hud.selectedCharacterId);
         return (
-          <div
-            className="fixed inset-0 z-30 flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
-            style={{ backgroundColor: 'rgba(10, 16, 28, 0.68)' }}
+          <ErrorBoundary
+            resetKey={`results-${hud.elapsedSeconds}`}
+            title="Veselé Vánoce!"
+            message="Výsledkovou tabulku se nepodařilo načíst, ale všechny úkoly byly splněny."
+            elapsedSeconds={finalTime}
+            characterName={selectedChar.name}
+            onPlayAgain={() => {
+              setShowDinnerCutscene(false);
+              setCutsceneDone(false);
+              setCutsceneFailed(false);
+              engineRef.current?.returnToTitle();
+            }}
           >
+            <div
+              className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+              style={{ backgroundColor: 'rgba(10, 16, 28, 0.78)' }}
+            >
             <div
               role="dialog"
               aria-modal="true"
@@ -1154,6 +1216,7 @@ export default function App() {
                   onClick={() => {
                     setShowDinnerCutscene(false);
                     setCutsceneDone(false);
+                    setCutsceneFailed(false);
                     engineRef.current?.returnToTitle();
                   }}
                   className="w-full py-2.5 rounded-lg font-semibold cursor-pointer hover:brightness-110"
@@ -1164,6 +1227,7 @@ export default function App() {
               </div>
             </div>
           </div>
+          </ErrorBoundary>
         );
       })()}
     </div>

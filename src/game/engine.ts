@@ -872,6 +872,7 @@ export class PragueChristmasEngine {
 
   // Game & player state
   private phase: GamePhase = 'title';
+  private cutsceneActive = false;
   private mapOpen = false;
   private osmLoading = false;
   private playerX = 0;
@@ -5153,13 +5154,15 @@ if (uOccActive > 0.5) {
         });
         return;
       }
-      if (this.skyMesh) {
-        this.skyMesh.position.set(this.camera.position.x, 0, this.camera.position.z);
-      }
-      try {
-        this.renderer.render(this.scene, this.camera);
-      } catch (err) {
-        console.warn('Render frame skipped:', err);
+      if (!this.cutsceneActive) {
+        if (this.skyMesh) {
+          this.skyMesh.position.set(this.camera.position.x, 0, this.camera.position.z);
+        }
+        try {
+          this.renderer.render(this.scene, this.camera);
+        } catch (err) {
+          console.warn('Render frame skipped:', err);
+        }
       }
     }
 
@@ -5586,14 +5589,19 @@ if (uOccActive > 0.5) {
             this.showToast(`Balíček vyzvednut! (${done}/${this.questState.gifts.length})`);
           }
         } else if (evt.type === 'dinner') {
-          if (this.dinnerRig) this.dinnerRig.group.visible = false;
-          this.keys.clear();
-          this.mapOpen = false;
-          this.spawnBurst(evt.item.x, ey + 2.4, evt.item.z, 0xffe47a, 34);
-          this.spawnBurst(evt.item.x, ey + 4.2, evt.item.z, 0xff6b52, 22);
-          this.audio.playVictoryFanfare();
-          this.shakeTrauma = 0.38;
-          this.setPhase('gameover');
+          try {
+            if (this.dinnerRig) this.dinnerRig.group.visible = false;
+            this.keys.clear();
+            this.mapOpen = false;
+            this.spawnBurst(evt.item.x, ey + 2.4, evt.item.z, 0xffe47a, 34);
+            this.spawnBurst(evt.item.x, ey + 4.2, evt.item.z, 0xff6b52, 22);
+            this.audio.playVictoryFanfare();
+            this.shakeTrauma = 0.38;
+          } catch (err) {
+            console.warn('Victory FX failed, continuing to gameover:', err);
+          } finally {
+            this.setPhase('gameover');
+          }
         }
         this.emitHud();
       }
@@ -5883,6 +5891,10 @@ if (uOccActive > 0.5) {
       culledGroups: this.culledGroupCount,
       totalGroups: this.cullableGroups.length,
     };
+  }
+
+  public setCutsceneActive(active: boolean): void {
+    this.cutsceneActive = active;
   }
 
   /** Explicitly free all GPU geometries, materials, textures, and render targets. */

@@ -1,66 +1,130 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { PLAYABLE_CHARACTERS } from '../game/characters';
 import { createMiaDogMesh, createSeatedDinnerCharacter, createToddlerBoy } from '../game/models';
+import { shouldUseCutsceneWebGL } from '../utils/endgame';
+import { CharacterPortrait } from './CharacterPortrait';
 
 interface DinnerCutsceneProps {
   onComplete: () => void;
   durationMs?: number;
+  lowMemoryMode?: boolean;
+  onError?: () => void;
 }
 
 /**
- * Heartwarming 3-second animated 3D Christmas Eve dinner inside a cozy Prague apartment:
- * all 7 characters (Jirka, Henrieta, Audrey, Kuba, Bára, Tashi, Kristí) seated around the table
- * eating dinner together, while Mia plays on the floor rug with a 1-year-old black-haired boy.
+ * Heartwarming 5-second animated Christmas Eve dinner inside a cozy Prague apartment:
+ * all 7 characters seated around the table eating dinner together while Mia plays on the
+ * floor rug with a 1-year-old boy. Automatically falls back to a lightweight animated
+ * HTML/CSS festive dinner scene on mobile, Safe Mode, or if WebGL fails/loses context.
  */
-export const DinnerCutscene: React.FC<DinnerCutsceneProps> = ({ onComplete, durationMs = 5000 }) => {
+export const DinnerCutscene: React.FC<DinnerCutsceneProps> = ({
+  onComplete,
+  durationMs = 5000,
+  lowMemoryMode = false,
+  onError,
+}) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const completedRef = useRef(false);
   const onCompleteRef = useRef(onComplete);
+  const onErrorRef = useRef(onError);
   onCompleteRef.current = onComplete;
+  onErrorRef.current = onError;
+  const [useFallback, setUseFallback] = useState(false);
 
   const finishOnce = () => {
     if (completedRef.current) return;
     completedRef.current = true;
-    onCompleteRef.current();
+    try {
+      onCompleteRef.current();
+    } catch (err) {
+      console.error('[DinnerCutscene] onComplete failed:', err);
+    }
   };
 
+  // Guaranteed safety timer so the cutscene can never block the results screen
   useEffect(() => {
+    const timer = window.setTimeout(() => {
+      finishOnce();
+    }, durationMs + 350);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [durationMs]);
+
+  useEffect(() => {
+    const isMobile =
+      window.innerWidth <= 900 ||
+      'ontouchstart' in window ||
+      (navigator.maxTouchPoints ?? 0) > 0;
+
+    if (!shouldUseCutsceneWebGL({ isMobile, lowMemoryMode })) {
+      setUseFallback(true);
+      return;
+    }
+
     const el = containerRef.current;
-    if (!el) return;
+    if (!el) {
+      setUseFallback(true);
+      return;
+    }
 
-    const width = el.clientWidth || window.innerWidth;
-    const height = el.clientHeight || window.innerHeight;
+    let disposed = false;
+    let rafId = 0;
+    let renderer: THREE.WebGLRenderer | null = null;
+    let scene: THREE.Scene | null = null;
+    let onContextLost: ((e: Event) => void) | null = null;
+    let onVisibilityChange: (() => void) | null = null;
+    let onResize: (() => void) | null = null;
 
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x281c16);
-    scene.fog = new THREE.Fog(0x281c16, 11, 24);
+    const triggerFallback = (err?: unknown) => {
+      if (disposed) return;
+      if (err) console.warn('[DinnerCutscene] Falling back to HTML/CSS dinner view:', err);
+      cancelAnimationFrame(rafId);
+      setUseFallback(true);
+      try {
+        onErrorRef.current?.();
+      } catch {
+        // ignore
+      }
+    };
 
-    const aspect = width / Math.max(1, height);
-    const fov = aspect < 0.85 ? 58 : aspect < 1.2 ? 50 : 44;
-    const camera = new THREE.PerspectiveCamera(fov, aspect, 0.1, 45);
-    camera.position.set(0.0, 3.65, aspect < 0.85 ? 9.4 : 7.6);
-    camera.lookAt(0, 1.0, 0.05);
+    try {
+      const width = el.clientWidth || window.innerWidth;
+      const height = el.clientHeight || window.innerHeight;
 
-    const isMobile = window.innerWidth <= 900 || 'ontouchstart' in window;
-    const renderer = new THREE.WebGLRenderer({ antialias: !isMobile, powerPreference: 'low-power' });
-    renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.autoUpdate = false;
-    renderer.shadowMap.type = THREE.BasicShadowMap;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.18;
-    el.appendChild(renderer.domElement);
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x281c16);
+      scene.fog = new THREE.Fog(0x281c16, 11, 24);
 
-    // Warm cozy interior lighting
-    scene.add(new THREE.HemisphereLight(0xffdfb0, 0x4b2e22, 0.95));
-    const keyLight = new THREE.PointLight(0xffc97d, 26, 20, 1.3);
-    keyLight.position.set(0, 3.9, 1.2);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(isMobile ? 256 : 512, isMobile ? 256 : 512);
-    scene.add(keyLight);
-    renderer.shadowMap.needsUpdate = true;
+      const aspect = width / Math.max(1, height);
+      const fov = aspect < 0.85 ? 58 : aspect < 1.2 ? 50 : 44;
+      const camera = new THREE.PerspectiveCamera(fov, aspect, 0.1, 45);
+      camera.position.set(0.0, 3.65, aspect < 0.85 ? 9.4 : 7.6);
+      camera.lookAt(0, 1.0, 0.05);
+
+      renderer = new THREE.WebGLRenderer({
+        antialias: false,
+        preserveDrawingBuffer: false,
+        powerPreference: 'low-power',
+      });
+      renderer.setSize(width, height);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.0));
+      renderer.shadowMap.enabled = false;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.18;
+      el.appendChild(renderer.domElement);
+
+      onContextLost = (e: Event) => {
+        e.preventDefault();
+        triggerFallback();
+      };
+      renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+
+      // Warm cozy interior lighting
+      scene.add(new THREE.HemisphereLight(0xffdfb0, 0x4b2e22, 1.05));
+      const keyLight = new THREE.PointLight(0xffc97d, 26, 20, 1.3);
+      keyLight.position.set(0, 3.9, 1.2);
+      scene.add(keyLight);
 
     const treeLight = new THREE.PointLight(0xffb84c, 12, 9, 1.5);
     treeLight.position.set(-3.9, 2.2, -2.0);
@@ -293,17 +357,18 @@ export const DinnerCutscene: React.FC<DinnerCutsceneProps> = ({ onComplete, dura
       { x: 2.98, z: 0.26, yaw: -0.86 },    // Kristí (right near side)
     ];
     const chairMat = new THREE.MeshStandardMaterial({ color: 0x4b2e1d, roughness: 0.78 });
+    const activeScene = scene;
     const seatedRigs = PLAYABLE_CHARACTERS.map((char, idx) => {
       const seat = seatSpecs[idx];
       const rig = createSeatedDinnerCharacter(char.id);
       rig.root.position.set(seat.x, 0, seat.z);
       rig.root.rotation.y = seat.yaw;
-      scene.add(rig.root);
+      activeScene.add(rig.root);
 
       const chairSeat = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.08, 0.62), chairMat);
       chairSeat.position.set(seat.x, 0.48, seat.z);
       chairSeat.rotation.y = seat.yaw;
-      scene.add(chairSeat);
+      activeScene.add(chairSeat);
 
       return rig;
     });
@@ -331,78 +396,82 @@ export const DinnerCutscene: React.FC<DinnerCutsceneProps> = ({ onComplete, dura
     scene.add(toyBall);
 
     let startTime = 0;
-    let rafId = 0;
 
     const animate = (now: number) => {
-      if (startTime === 0) startTime = now;
-      const elapsedMs = now - startTime;
-      const t = elapsedMs / 1000;
-      const p = Math.min(1, elapsedMs / durationMs);
+      if (disposed || !renderer || !scene) return;
+      try {
+        if (startTime === 0) startTime = now;
+        const elapsedMs = now - startTime;
+        const t = elapsedMs / 1000;
+        const p = Math.min(1, elapsedMs / durationMs);
 
-      // Gentle warm cinematic camera dolly showcasing the rectangular table & playing duo
-      const baseZ = (el.clientWidth / Math.max(1, el.clientHeight)) < 0.85 ? 9.6 : 7.8;
-      camera.position.x = Math.sin(p * Math.PI * 0.8) * 0.65;
-      camera.position.y = 3.7 - p * 0.35;
-      camera.position.z = baseZ - p * 0.7;
-      camera.lookAt(0.05, 0.96, 0.18);
+        // Gentle warm cinematic camera dolly showcasing the rectangular table & playing duo
+        const baseZ = (el.clientWidth / Math.max(1, el.clientHeight)) < 0.85 ? 9.6 : 7.8;
+        camera.position.x = Math.sin(p * Math.PI * 0.8) * 0.65;
+        camera.position.y = 3.7 - p * 0.35;
+        camera.position.z = baseZ - p * 0.7;
+        camera.lookAt(0.05, 0.96, 0.18);
 
-      // All 7 characters happily eating dinner & nodding
-      for (let i = 0; i < seatedRigs.length; i++) {
-        const rig = seatedRigs[i];
-        const phase = i * 0.95;
-        rig.eatingArm.rotation.x = Math.sin(t * 3.8 + phase) * 0.34 - 0.15;
-        rig.headGroup.rotation.x = Math.sin(t * 2.2 + phase) * 0.08 + 0.04;
-        rig.headGroup.rotation.y = Math.sin(t * 1.4 + phase) * 0.1;
-      }
+        // All 7 characters happily eating dinner & nodding
+        for (let i = 0; i < seatedRigs.length; i++) {
+          const rig = seatedRigs[i];
+          const phase = i * 0.95;
+          rig.eatingArm.rotation.x = Math.sin(t * 3.8 + phase) * 0.34 - 0.15;
+          rig.headGroup.rotation.x = Math.sin(t * 2.2 + phase) * 0.08 + 0.04;
+          rig.headGroup.rotation.y = Math.sin(t * 1.4 + phase) * 0.1;
+        }
 
-      // Candle flicker & Christmas lights twinkle
-      keyLight.intensity = 25 + Math.sin(t * 8.5) * 1.8;
-      for (let i = 0; i < flames.length; i++) {
-        const f = flames[i];
-        f.scale.y = 0.9 + Math.sin(t * 12 + i * 2) * 0.18;
-      }
-      star.rotation.y = t * 1.4;
+        // Candle flicker & Christmas lights twinkle
+        keyLight.intensity = 25 + Math.sin(t * 8.5) * 1.8;
+        for (let i = 0; i < flames.length; i++) {
+          const f = flames[i];
+          f.scale.y = 0.9 + Math.sin(t * 12 + i * 2) * 0.18;
+        }
+        star.rotation.y = t * 1.4;
 
-      // Mia happily hopping & wagging her curly fox-red tail playing with the black-haired toddler
-      miaRig.bodyGroup.position.y = Math.abs(Math.sin(t * 5.2)) * 0.14;
-      miaRig.bodyGroup.rotation.x = Math.sin(t * 5.2) * 0.06;
-      miaRig.tailPivot.rotation.y = Math.sin(t * 11) * 0.55;
+        // Mia happily hopping & wagging her curly fox-red tail playing with the black-haired toddler
+        miaRig.bodyGroup.position.y = Math.abs(Math.sin(t * 5.2)) * 0.14;
+        miaRig.bodyGroup.rotation.x = Math.sin(t * 5.2) * 0.06;
+        miaRig.tailPivot.rotation.y = Math.sin(t * 11) * 0.55;
 
-      // Toddler joyfully waving both arms & rolling the ball toward Mia
-      toddlerRig.armL.rotation.x = Math.sin(t * 6.5) * 0.45 - 0.35;
-      toddlerRig.armR.rotation.x = Math.cos(t * 6.5) * 0.45 - 0.35;
-      toddlerRig.headGroup.rotation.z = Math.sin(t * 3.2) * 0.08;
-      toyBall.position.x = 1.12 + Math.sin(t * 2.6) * 0.18;
-      toyBall.position.y = 0.16 + Math.abs(Math.sin(t * 4.5)) * 0.06;
+        // Toddler joyfully waving both arms & rolling the ball toward Mia
+        toddlerRig.armL.rotation.x = Math.sin(t * 6.5) * 0.45 - 0.35;
+        toddlerRig.armR.rotation.x = Math.cos(t * 6.5) * 0.45 - 0.35;
+        toddlerRig.headGroup.rotation.z = Math.sin(t * 3.2) * 0.08;
+        toyBall.position.x = 1.12 + Math.sin(t * 2.6) * 0.18;
+        toyBall.position.y = 0.16 + Math.abs(Math.sin(t * 4.5)) * 0.06;
 
-      renderer.render(scene, camera);
+        renderer.render(scene, camera);
 
-      if (elapsedMs >= durationMs) {
-        finishOnce();
-        return;
+        if (elapsedMs >= durationMs) {
+          finishOnce();
+          return;
+        }
+      } catch (err) {
+        triggerFallback(err);
       }
     };
 
-    const targetFps = isMobile ? 30 : 60;
-    const minFrameMs = Math.max(8, 1000 / targetFps - 1.5);
+    const targetFps = 45;
+    const minFrameMs = Math.max(12, 1000 / targetFps - 1.5);
     let lastRenderMs = 0;
     let hiddenAtMs: number | null = null;
     let hiddenAccumMs = 0;
 
     const loop = (nowMs: number) => {
-      if (document.hidden) return;
+      if (disposed || document.hidden) return;
       if (lastRenderMs > 0 && nowMs - lastRenderMs < minFrameMs) {
         rafId = requestAnimationFrame(loop);
         return;
       }
       lastRenderMs = nowMs;
       animate(nowMs - hiddenAccumMs);
-      if (!completedRef.current && !document.hidden) {
+      if (!completedRef.current && !document.hidden && !disposed) {
         rafId = requestAnimationFrame(loop);
       }
     };
 
-    const onVisibilityChange = () => {
+    onVisibilityChange = () => {
       if (document.hidden) {
         cancelAnimationFrame(rafId);
         if (hiddenAtMs === null) hiddenAtMs = performance.now();
@@ -412,7 +481,7 @@ export const DinnerCutscene: React.FC<DinnerCutsceneProps> = ({ onComplete, dura
           hiddenAtMs = null;
         }
         lastRenderMs = 0;
-        if (!completedRef.current) {
+        if (!completedRef.current && !disposed) {
           rafId = requestAnimationFrame(loop);
         }
       }
@@ -420,44 +489,112 @@ export const DinnerCutscene: React.FC<DinnerCutsceneProps> = ({ onComplete, dura
     document.addEventListener('visibilitychange', onVisibilityChange);
     rafId = requestAnimationFrame(loop);
 
-    const onResize = () => {
-      const nw = el.clientWidth || window.innerWidth;
-      const nh = el.clientHeight || window.innerHeight;
-      const nextAspect = nw / Math.max(1, nh);
-      camera.aspect = nextAspect;
-      camera.fov = nextAspect < 0.85 ? 58 : nextAspect < 1.2 ? 50 : 42;
-      camera.updateProjectionMatrix();
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
-      renderer.setSize(nw, nh);
-    };
-    window.addEventListener('resize', onResize);
-
-    return () => {
-      cancelAnimationFrame(rafId);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('resize', onResize);
-      renderer.dispose();
-      scene.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          obj.geometry.dispose();
-          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-          else obj.material.dispose();
-        }
-      });
-      if (renderer.domElement.parentElement === el) {
-        el.removeChild(renderer.domElement);
+    onResize = () => {
+      if (disposed || !renderer) return;
+      try {
+        const nw = el.clientWidth || window.innerWidth;
+        const nh = el.clientHeight || window.innerHeight;
+        const nextAspect = nw / Math.max(1, nh);
+        camera.aspect = nextAspect;
+        camera.fov = nextAspect < 0.85 ? 58 : nextAspect < 1.2 ? 50 : 42;
+        camera.updateProjectionMatrix();
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.0));
+        renderer.setSize(nw, nh);
+      } catch {
+        // ignore resize errors on lost context
       }
     };
-  }, [durationMs]);
+    window.addEventListener('resize', onResize);
+    } catch (err) {
+      triggerFallback(err);
+    }
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(rafId);
+      if (onVisibilityChange) document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (onResize) window.removeEventListener('resize', onResize);
+      try {
+        if (renderer && onContextLost) {
+          renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+        }
+        if (scene) {
+          scene.traverse((obj) => {
+            if (obj instanceof THREE.Mesh) {
+              obj.geometry?.dispose();
+              if (Array.isArray(obj.material)) obj.material.forEach((m) => m?.dispose());
+              else obj.material?.dispose();
+            }
+          });
+        }
+        if (renderer) {
+          renderer.dispose();
+          if (renderer.domElement.parentElement === el) {
+            el.removeChild(renderer.domElement);
+          }
+        }
+      } catch {
+        // ignore teardown errors
+      }
+    };
+  }, [durationMs, lowMemoryMode]);
 
   return (
-    <div className="fixed inset-0 z-40 bg-[#241813]" data-testid="dinner-cutscene">
-      <div ref={containerRef} className="w-full h-full" />
-      <div className="fixed inset-x-0 bottom-3 flex flex-col items-center gap-2 pointer-events-none px-4">
+    <div
+      className="fixed inset-0 z-[60] bg-[#241813] text-[#f7f0e2] overflow-hidden"
+      data-testid="dinner-cutscene"
+    >
+      <div
+        ref={containerRef}
+        className={`w-full h-full ${useFallback ? 'hidden' : 'block'}`}
+      />
+
+      {useFallback && (
+        <div
+          data-testid="dinner-cutscene-fallback"
+          className="absolute inset-0 flex flex-col items-center justify-center px-4 py-10"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 35%, #5c3120 0%, #2b1a14 55%, #161116 100%)',
+          }}
+        >
+          <div className="mb-3 flex items-center gap-2 text-[#ffd86e]">
+            <svg viewBox="0 0 24 24" className="w-7 h-7 animate-pulse" fill="currentColor" aria-hidden="true">
+              <path d="M12 1l2.8 7.5L22 12l-7.2 3.5L12 23l-2.8-7.5L2 12l7.2-3.5L12 1z" />
+            </svg>
+          </div>
+          <div className="w-full max-w-xl rounded-2xl border border-[#e9b956]/45 bg-[#1b120f]/75 px-4 py-5 shadow-2xl">
+            <div className="grid grid-cols-4 sm:grid-cols-7 gap-x-2 gap-y-4 mb-5">
+              {PLAYABLE_CHARACTERS.map((char, idx) => (
+                <div
+                  key={char.id}
+                  className="flex flex-col items-center gap-1.5"
+                  style={{
+                    transform: `translateY(${idx % 2 === 0 ? -2 : 2}px)`,
+                  }}
+                >
+                  <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl overflow-hidden border border-[#f0c66c]/70 shadow-lg">
+                    <CharacterPortrait characterId={char.id} />
+                  </div>
+                  <span className="text-[10px] sm:text-[11px] font-medium text-[#f4e8d3] truncate max-w-full">
+                    {char.name}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <div className="h-3 w-full rounded-full bg-gradient-to-r from-[#8f2428] via-[#d9a841] to-[#8f2428] opacity-90 shadow-inner" />
+            <div className="mt-3 text-center text-xs sm:text-sm text-[#f4e8d3]">
+              Všichni jsou spolu u štědrovečerního stolu v Sámovce
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="fixed inset-x-0 bottom-3 flex flex-col items-center gap-2 pointer-events-none px-4 z-10">
         <div
           className="rounded-xl px-4 py-1.5 text-center"
           style={{
-            backgroundColor: 'rgba(20, 14, 10, 0.78)',
+            backgroundColor: 'rgba(20, 14, 10, 0.82)',
             border: '1px solid rgba(240, 198, 108, 0.55)',
           }}
         >
@@ -470,11 +607,12 @@ export const DinnerCutscene: React.FC<DinnerCutsceneProps> = ({ onComplete, dura
         </div>
         <button
           type="button"
+          data-testid="skip-cutscene-btn"
           onClick={finishOnce}
-          className="pointer-events-auto px-4 py-1 rounded-lg text-xs font-medium text-[#f1cc78] cursor-pointer hover:bg-white/10"
+          className="pointer-events-auto px-4 py-1.5 rounded-lg text-xs font-semibold text-[#ffe699] cursor-pointer hover:bg-white/10"
           style={{
-            backgroundColor: 'rgba(18, 24, 38, 0.78)',
-            border: '1px solid rgba(240, 198, 108, 0.42)',
+            backgroundColor: 'rgba(18, 24, 38, 0.86)',
+            border: '1px solid rgba(240, 198, 108, 0.5)',
           }}
         >
           Přeskočit
